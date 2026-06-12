@@ -14,7 +14,6 @@ templates.env.add_extension('jinja2.ext.do')
 
 app.mount("/statics", StaticFiles(directory="statics"), name="statics")
 
-# ★ Invidiousインスタンス一覧（ダウンしてたら自動で次に切り替わる）
 INVIDIOUS_INSTANCES = [
     "https://invidious.ritoge.com",
     "https://yt.omada.cafe",
@@ -31,7 +30,9 @@ INVIDIOUS_INSTANCES = [
 limits = httpx.Limits(max_connections=300, max_keepalive_connections=100)
 client_session = httpx.AsyncClient(timeout=10.0, limits=limits, follow_redirects=True)
 
-# ===== Invidious API 呼び出し（高速フォールバック付き） =====
+def tmpl(request, name, ctx={}):
+    return templates.TemplateResponse(request=request, name=name, context=ctx)
+
 async def fetch_invidious(endpoint: str, params: dict = None, force_instance: str = None):
     if force_instance:
         instances = [force_instance] + [i for i in INVIDIOUS_INSTANCES if i != force_instance]
@@ -50,12 +51,10 @@ async def fetch_invidious(endpoint: str, params: dict = None, force_instance: st
             continue
     raise last_error if last_error else Exception("All instances failed")
 
-# ===== ホーム =====
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
-    return templates.TemplateResponse("home.html", {"request": request})
+    return tmpl(request, "home.html")
 
-# ===== 検索（超高速：複数インスタンス同時リクエスト） =====
 @app.get("/search", response_class=HTMLResponse)
 async def search(request: Request, q: str = Query(...), page: int = 1, type: str = "video", force_instance: str = Query(None)):
     try:
@@ -107,19 +106,17 @@ async def search(request: Request, q: str = Query(...), page: int = 1, type: str
             "videoCount": item.get("videoCount")
         } for item in data]
 
-        return templates.TemplateResponse("search.html", {
-            "request": request,
+        return tmpl(request, "search.html", {
             "query": q,
             "results": results,
             "type": type,
             "page": page
         })
     except httpx.TimeoutException:
-        return templates.TemplateResponse("error.html", {"request": request, "msg": "タイムアウト。少し待ってからリロードしてね🐹"})
+        return tmpl(request, "error.html", {"msg": "タイムアウト。少し待ってからリロードしてね🐹"})
     except Exception as e:
-        return templates.TemplateResponse("error.html", {"request": request, "msg": f"エラー: {str(e)}"})
+        return tmpl(request, "error.html", {"msg": f"エラー: {str(e)}"})
 
-# ===== 動画視聴（高速投機的フェッチ） =====
 @app.get("/watch", response_class=HTMLResponse)
 async def watch(request: Request, v: str = Query(...), force_instance: str = Query(None)):
     try:
@@ -156,7 +153,6 @@ async def watch(request: Request, v: str = Query(...), force_instance: str = Que
         format_streams = video_data.get("formatStreams", [])
         adaptive = video_data.get("adaptiveFormats", [])
 
-        # 音声URL（日本語優先）
         audio_url = None
         for f in adaptive:
             if "audio" in f.get("type", ""):
@@ -176,12 +172,12 @@ async def watch(request: Request, v: str = Query(...), force_instance: str = Que
             "audioUrl": ""
         } for fmt in format_streams]
 
-        stream_urls.extend({
+        stream_urls.extend([{
             "url": fmt.get("url"),
             "resolution": fmt.get("qualityLabel"),
             "format": "webm/videoOnly",
             "audioUrl": audio_url
-        } for fmt in adaptive if "video" in fmt.get("type", "") and "webm" in fmt.get("container", ""))
+        } for fmt in adaptive if "video" in fmt.get("type", "") and "webm" in fmt.get("container", "")])
 
         video_urls = [fmt.get("url") for fmt in format_streams] or \
                      [fmt.get("url") for fmt in adaptive if "video" in fmt.get("type", "")]
@@ -198,8 +194,7 @@ async def watch(request: Request, v: str = Query(...), force_instance: str = Que
         author_thumbs = video_data.get("authorThumbnails", [])
         author_icon = author_thumbs[-1]["url"] if author_thumbs else ""
 
-        response = templates.TemplateResponse("watch.html", {
-            "request": request,
+        response = tmpl(request, "watch.html", {
             "videoid": v,
             "video_title": video_data.get("title"),
             "videourls": video_urls,
@@ -216,7 +211,6 @@ async def watch(request: Request, v: str = Query(...), force_instance: str = Que
             "youtube_url": f"https://www.youtube.com/watch?v={v}"
         })
 
-        # 視聴履歴をCookieに保存
         try:
             history = json.loads(request.cookies.get("history", "[]"))
             history = [item for item in history if item.get("videoId") != v]
@@ -224,7 +218,6 @@ async def watch(request: Request, v: str = Query(...), force_instance: str = Que
                 "videoId": v,
                 "title": video_data.get("title"),
                 "author": video_data.get("author"),
-                "thumbnail": video_urls[0] if video_urls else "",
                 "added_at": datetime.now().strftime("%Y-%m-%d %H:%M")
             })
             if len(history) > 50: history = history[-50:]
@@ -235,11 +228,10 @@ async def watch(request: Request, v: str = Query(...), force_instance: str = Que
         return response
 
     except httpx.TimeoutException:
-        return templates.TemplateResponse("error.html", {"request": request, "msg": "タイムアウト🐹 時間をおいてリロードしてね"})
+        return tmpl(request, "error.html", {"msg": "タイムアウト🐹 時間をおいてリロードしてね"})
     except Exception as e:
-        return templates.TemplateResponse("error.html", {"request": request, "msg": f"エラー: {str(e)}"})
+        return tmpl(request, "error.html", {"msg": f"エラー: {str(e)}"})
 
-# ===== ショート =====
 @app.get("/shorts/{v}", response_class=HTMLResponse)
 async def shorts_player(request: Request, v: str, force_instance: str = Query(None)):
     try:
@@ -252,8 +244,7 @@ async def shorts_player(request: Request, v: str, force_instance: str = Query(No
         video_urls = [fmt.get("url") for fmt in format_streams] or \
                      [fmt.get("url") for fmt in video_data.get("adaptiveFormats", []) if "video" in fmt.get("type", "")]
 
-        return templates.TemplateResponse("short.html", {
-            "request": request,
+        return tmpl(request, "short.html", {
             "videoid": v,
             "video_title": video_data.get("title"),
             "videourls": video_urls,
@@ -265,9 +256,8 @@ async def shorts_player(request: Request, v: str, force_instance: str = Query(No
             "comments": comment_data.get("comments", []) if not isinstance(comment_data, Exception) else []
         })
     except Exception as e:
-        return templates.TemplateResponse("error.html", {"request": request, "msg": str(e)})
+        return tmpl(request, "error.html", {"msg": str(e)})
 
-# ===== チャンネル =====
 @app.get("/channel/{ucid}", response_class=HTMLResponse)
 async def channel(request: Request, ucid: str, sort_by: str = "newest", tab: str = "videos", force_instance: str = Query(None)):
     try:
@@ -275,13 +265,11 @@ async def channel(request: Request, ucid: str, sort_by: str = "newest", tab: str
             fetch_invidious(f"/channels/{ucid}", force_instance=force_instance),
             fetch_invidious(f"/channels/{ucid}/videos", {"sort_by": sort_by}, force_instance=force_instance),
             fetch_invidious(f"/channels/{ucid}/shorts", force_instance=force_instance),
-            fetch_invidious(f"/channels/{ucid}/playlists", force_instance=force_instance),
         ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         channel_data = results[0] if not isinstance(results[0], Exception) else {}
         videos_data  = results[1] if not isinstance(results[1], Exception) else {}
         shorts_data  = results[2] if not isinstance(results[2], Exception) else {}
-        playlists_data = results[3] if not isinstance(results[3], Exception) else {}
 
         final_videos = videos_data if isinstance(videos_data, list) else videos_data.get("videos", [])
         final_shorts = shorts_data if isinstance(shorts_data, list) else shorts_data.get("videos", [])
@@ -289,8 +277,7 @@ async def channel(request: Request, ucid: str, sort_by: str = "newest", tab: str
         author_thumbs = channel_data.get("authorThumbnails", [])
         author_icon = author_thumbs[-1]["url"] if author_thumbs else ""
 
-        return templates.TemplateResponse("channel.html", {
-            "request": request,
+        return tmpl(request, "channel.html", {
             "ucid": ucid,
             "author": channel_data.get("author"),
             "author_icon": author_icon,
@@ -302,9 +289,8 @@ async def channel(request: Request, ucid: str, sort_by: str = "newest", tab: str
             "tab": tab
         })
     except Exception as e:
-        return templates.TemplateResponse("error.html", {"request": request, "msg": str(e)})
+        return tmpl(request, "error.html", {"msg": str(e)})
 
-# ===== 履歴 =====
 @app.get("/history", response_class=HTMLResponse)
 async def history_page(request: Request):
     try:
@@ -312,7 +298,7 @@ async def history_page(request: Request):
     except:
         history_list = []
     history_list.reverse()
-    return templates.TemplateResponse("history.html", {"request": request, "history": history_list})
+    return tmpl(request, "history.html", {"history": history_list})
 
 @app.get("/history/clear")
 async def clear_history():
@@ -320,7 +306,6 @@ async def clear_history():
     response.delete_cookie("history")
     return response
 
-# ===== サジェスト（検索補完） =====
 @app.get("/suggest")
 async def suggest(keyword: str):
     instances = list(INVIDIOUS_INSTANCES)
@@ -337,7 +322,6 @@ async def suggest(keyword: str):
             continue
     return []
 
-# ===== サムネイルプロキシ =====
 @app.get("/proxy/thumb")
 async def proxy_thumb(v: str):
     thumb_url = f"https://i.ytimg.com/vi/{v}/mqdefault.jpg"
@@ -347,7 +331,6 @@ async def proxy_thumb(v: str):
     except:
         return Response(status_code=404)
 
-# ===== インスタンス稼働状況 =====
 @app.get("/status", response_class=HTMLResponse)
 async def read_status(request: Request):
     async def check_instance(instance):
@@ -364,7 +347,7 @@ async def read_status(request: Request):
         return {"instance": instance, "status": "🔴 オフライン", "latency": "-", "version": "-", "users": "-"}
 
     results = await asyncio.gather(*(check_instance(i) for i in INVIDIOUS_INSTANCES))
-    return templates.TemplateResponse("status.html", {"request": request, "instances": results})
+    return tmpl(request, "status.html", {"instances": results})
 
 if __name__ == "__main__":
     import uvicorn
